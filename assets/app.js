@@ -30,7 +30,7 @@
         activeWorkers: 0,
         concurrencyLimit: Math.min(8, Math.max(4, navigator.hardwareConcurrency || 4)),
         activeServerUploads: 0,
-        serverConcurrencyLimit: IS_LOCALHOST ? 6 : 2,
+        serverConcurrencyLimit: IS_LOCALHOST ? 6 : 1,
         serverSlotQueue: [],
     };
 
@@ -730,6 +730,12 @@
                 const errJson = JSON.parse(rawText);
                 if (errJson?.error) return errJson.error;
             } catch {
+                if (xhr.status === 504) {
+                    return 'Server timed out (504). Try a smaller file or wait a few seconds and retry.';
+                }
+                if (xhr.status === 502 || xhr.status === 503) {
+                    return `Server temporarily unavailable (${xhr.status}). Please retry in a moment.`;
+                }
                 // Non-JSON HTML/text response (e.g. host WAF / rate-limiter)
                 const clean = rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
                 if (clean) {
@@ -791,7 +797,7 @@
             const [newW, newH] = computeClientTargetDimensions(origW, origH, maxW, maxH);
 
             let canvas;
-            if (typeof OffscreenCanvas !== 'undefined') {
+            if (typeof OffscreenCanvas !== 'undefined' && typeof OffscreenCanvas.prototype.convertToBlob === 'function') {
                 canvas = new OffscreenCanvas(newW, newH);
             } else {
                 canvas = document.createElement('canvas');

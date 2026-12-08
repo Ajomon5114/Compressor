@@ -29,8 +29,8 @@ def get_config() -> dict[str, Any]:
         "max_file_size_bytes": 200 * 1024 * 1024,
         # Maximum single HTTP request payload before client switches to chunking
         "single_request_max_bytes": 64 * 1024 * 1024,
-        # Chunk size for large uploads (8 MB keeps individual HTTP requests fast on cloud proxies)
-        "chunk_size_bytes": 8 * 1024 * 1024,
+        # Chunk size for large uploads (4 MB works reliably on mobile & cloud proxies)
+        "chunk_size_bytes": 4 * 1024 * 1024,
         # Maximum number of files accepted in a single batch ZIP request
         "max_batch_files": 50,
         # Allowed MIME types mapped to canonical extensions and media categories
@@ -41,9 +41,10 @@ def get_config() -> dict[str, Any]:
             "image/webp": {"ext": "webp", "category": "image", "label": "WebP"},
             "application/pdf": {"ext": "pdf", "category": "pdf", "label": "PDF"},
         },
-        # Ghostscript configuration (optional explicit override via env var)
+        # Ghostscript & PDF time-budget configuration
         "ghostscript_binary": os.environ.get("GHOSTSCRIPT_BINARY", ""),
-        "ghostscript_timeout_seconds": int(os.environ.get("GHOSTSCRIPT_TIMEOUT", "90")),
+        "ghostscript_timeout_seconds": int(os.environ.get("GHOSTSCRIPT_TIMEOUT", "45")),
+        "pdf_time_budget_seconds": float(os.environ.get("PDF_TIME_BUDGET", "45")),
         # Compression presets
         "presets": {
             "low": {

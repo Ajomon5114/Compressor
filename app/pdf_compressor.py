@@ -278,12 +278,19 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
         doc.close()
 
 
-def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> None:
+def _compress_pdf_with_pypdf(
+    source_path: Path,
+    dest_path: Path,
+    dpi: int,
+    time_budget_seconds: float = 45.0,
+) -> None:
     """Fast lightweight PDF optimization using PyPDF + direct JPEG stream rewriting."""
     import io
     from PIL import Image
     from pypdf import PdfReader, PdfWriter
     from pypdf.generic import NameObject, NumberObject
+
+    started = time.monotonic()
 
     if dpi <= 90:
         max_side, jpeg_quality = 1000, 55
@@ -312,12 +319,18 @@ def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> No
         replaced_any = False
 
         for page in writer.pages:
-            try:
-                images = list(page.images)
-            except Exception:
-                images = []
+            if (time.monotonic() - started) >= time_budget_seconds:
+                break
 
-            for img_file in images:
+            try:
+                page_images = page.images
+            except Exception:
+                continue
+
+            for img_file in page_images:
+                if (time.monotonic() - started) >= time_budget_seconds:
+                    break
+
                 ref = getattr(img_file, "indirect_reference", None)
                 if ref is not None:
                     key = (ref.idnum, ref.generation)
@@ -383,7 +396,7 @@ def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> No
                 except Exception:
                     continue
 
-        if replaced_any:
+        if replaced_any and (time.monotonic() - started) < min(30.0, time_budget_seconds):
             writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=False)
         with dest_path.open("wb") as out_fh:
             writer.write(out_fh)
@@ -431,7 +444,12 @@ def compress_pdf(
         _compress_pdf_with_pymupdf(source_path, dest_path, dpi)
     elif engine_used == "pypdf":
         try:
-            _compress_pdf_with_pypdf(source_path, dest_path, dpi)
+            _compress_pdf_with_pypdf(
+                source_path,
+                dest_path,
+                dpi,
+                float(config.get("pdf_time_budget_seconds", 45.0)),
+            )
         except RuntimeError as exc:
             # If encrypted, surface immediately; otherwise fall back to Ghostscript if available
             if "password-protected" in str(exc).lower() or not caps.get("ghostscript_path"):
@@ -443,7 +461,7 @@ def compress_pdf(
                 dest_path,
                 pdf_setting,
                 dpi,
-                int(config.get("ghostscript_timeout_seconds", 90)),
+                int(config.get("ghostscript_timeout_seconds", 45)),
             )
     else:
         _run_ghostscript(
@@ -452,7 +470,7 @@ def compress_pdf(
             dest_path,
             pdf_setting,
             dpi,
-            int(config.get("ghostscript_timeout_seconds", 90)),
+            int(config.get("ghostscript_timeout_seconds", 45)),
         )
 
     compressed_size = dest_path.stat().st_size if dest_path.is_file() else 0
