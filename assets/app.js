@@ -526,6 +526,12 @@
                 dim.textContent = `${r.dimensions.width}×${r.dimensions.height}px`;
                 meta.appendChild(dim);
             }
+
+            if (Number.isFinite(r.elapsed_ms)) {
+                const timing = document.createElement('span');
+                timing.textContent = r.elapsed_ms < 1000 ? `${r.elapsed_ms} ms` : `${(r.elapsed_ms / 1000).toFixed(2)} s`;
+                meta.appendChild(timing);
+            }
         } else {
             const sizeSpan = document.createElement('span');
             sizeSpan.textContent = `${formatBytes(item.file.size)} · ${item.ext.toUpperCase()}`;
@@ -735,7 +741,169 @@
         return errorMsg;
     }
 
+    function computeClientTargetDimensions(origW, origH, maxW, maxH) {
+        if (!maxW && !maxH) return [origW, origH];
+        const scaleW = maxW && origW > maxW ? (maxW / origW) : 1.0;
+        const scaleH = maxH && origH > maxH ? (maxH / origH) : 1.0;
+        const scale = Math.min(scaleW, scaleH);
+        if (scale >= 1.0) return [origW, origH];
+        return [Math.max(1, Math.round(origW * scale)), Math.max(1, Math.round(origH * scale))];
+    }
+
+    async function canvasToBlob(canvas, mime, qualityRatio) {
+        if (typeof canvas.convertToBlob === 'function') {
+            return canvas.convertToBlob({ type: mime, quality: qualityRatio });
+        }
+        return new Promise((resolve) => {
+            canvas.toBlob((blob) => resolve(blob), mime, qualityRatio);
+        });
+    }
+
+    async function tryCompressImageInBrowser(item, options) {
+        if (!item.isImage || typeof createImageBitmap !== 'function') return null;
+        if (options.strip_metadata !== '1') return null;
+
+        const convertWebp = options.convert_to_webp === '1';
+        const isJpg = item.ext === 'jpg' || item.ext === 'jpeg';
+        const isWebp = item.ext === 'webp';
+        if (!convertWebp && !isJpg && !isWebp) return null;
+
+        const targetExt = convertWebp ? 'webp' : (isWebp ? 'webp' : 'jpg');
+        const targetMime = targetExt === 'webp' ? 'image/webp' : 'image/jpeg';
+
+        const presetQualities = { low: 88, balanced: 75, maximum: 52 };
+        let quality = options.mode === 'custom' && options.quality
+            ? parseInt(options.quality, 10)
+            : (presetQualities[options.preset] ?? 75);
+        quality = Math.max(10, Math.min(95, Number.isFinite(quality) ? quality : 75));
+
+        const maxW = options.mode === 'custom' && options.max_width ? parseInt(options.max_width, 10) : null;
+        const maxH = options.mode === 'custom' && options.max_height ? parseInt(options.max_height, 10) : null;
+        const targetKb = options.mode === 'custom' && options.target_size_kb ? parseInt(options.target_size_kb, 10) : null;
+
+        const t0 = performance.now();
+        let bitmap = null;
+        try {
+            bitmap = await createImageBitmap(item.file);
+            const origW = bitmap.width;
+            const origH = bitmap.height;
+            const [newW, newH] = computeClientTargetDimensions(origW, origH, maxW, maxH);
+
+            let canvas;
+            if (typeof OffscreenCanvas !== 'undefined') {
+                canvas = new OffscreenCanvas(newW, newH);
+            } else {
+                canvas = document.createElement('canvas');
+                canvas.width = newW;
+                canvas.height = newH;
+            }
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return null;
+
+            if (targetMime === 'image/jpeg') {
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, newW, newH);
+            }
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(bitmap, 0, 0, newW, newH);
+
+            let bestBlob = null;
+            let note = null;
+
+            if (targetKb && targetKb > 0) {
+                const targetBytes = targetKb * 1024;
+                let low = 10;
+                let high = quality;
+                let foundUnder = false;
+                for (let i = 0; i < 5 && low <= high; i++) {
+                    const mid = Math.floor((low + high) / 2);
+                    const probe = await canvasToBlob(canvas, targetMime, mid / 100);
+                    if (!probe || probe.type !== targetMime) return null;
+                    if (probe.size <= targetBytes) {
+                        foundUnder = true;
+                        bestBlob = probe;
+                        low = mid + 1;
+                    } else {
+                        if (!foundUnder && (!bestBlob || probe.size < bestBlob.size)) {
+                            bestBlob = probe;
+                        }
+                        high = mid - 1;
+                    }
+                }
+                if (!foundUnder) {
+                    // Let server handle dimension step-down if needed
+                    return null;
+                }
+            } else {
+                bestBlob = await canvasToBlob(canvas, targetMime, quality / 100);
+            }
+
+            if (!bestBlob || bestBlob.type !== targetMime || bestBlob.size <= 0) {
+                return null;
+            }
+
+            // If browser encode isn't smaller than original, let server Pillow try progressive/optimize
+            if (bestBlob.size >= item.file.size) {
+                return null;
+            }
+
+            const dot = item.file.name.lastIndexOf('.');
+            const stem = (dot > 0 ? item.file.name.slice(0, dot) : item.file.name).replace(/[\x00-\x1f\x7f"<>:|?*\\/]+/g, '-').slice(0, 120) || 'compressed-file';
+            const downloadName = `${stem}.${targetExt}`;
+            const origSize = item.file.size;
+            const compSize = bestBlob.size;
+            const savedBytes = Math.max(0, origSize - compSize);
+            const savedPct = origSize > 0 ? Number(((savedBytes / origSize) * 100).toFixed(1)) : 0;
+
+            return {
+                ok: true,
+                original_name: item.file.name,
+                download_name: downloadName,
+                category: 'image',
+                source_format: item.ext.toUpperCase(),
+                output_format: targetExt.toUpperCase(),
+                output_mime: targetMime,
+                original_size: origSize,
+                compressed_size: compSize,
+                original_size_human: formatBytes(origSize),
+                compressed_size_human: formatBytes(compSize),
+                saved_bytes: savedBytes,
+                saved_bytes_human: formatBytes(savedBytes),
+                saved_percent: savedPct,
+                kept_original: false,
+                engine: 'browser-fast',
+                elapsed_ms: Math.max(1, Math.round(performance.now() - t0)),
+                note,
+                dimensions: {
+                    original_width: origW,
+                    original_height: origH,
+                    width: newW,
+                    height: newH,
+                },
+                blob: bestBlob,
+                blobUrl: URL.createObjectURL(bestBlob),
+            };
+        } catch {
+            return null;
+        } finally {
+            if (bitmap && typeof bitmap.close === 'function') {
+                bitmap.close();
+            }
+        }
+    }
+
     async function uploadAndCompressItem(item, options) {
+        const localPayload = await tryCompressImageInBrowser(item, options);
+        if (localPayload) {
+            item.status = 'done';
+            item.progress = 100;
+            item.result = localPayload;
+            item.error = null;
+            refreshSingleCard(item);
+            return;
+        }
+
         const chunkBytes = state.status?.limits?.chunk_size_bytes || (8 * 1024 * 1024);
         const singleCap  = state.status?.limits?.single_request_max_bytes || (60 * 1024 * 1024);
         const useChunks  = item.file.size > Math.min(chunkBytes, Math.floor(singleCap * 0.8));

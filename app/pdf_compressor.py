@@ -267,7 +267,7 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
             quality = 60 if dpi <= 100 else (75 if dpi <= 180 else 85)
             dpi_threshold = max(dpi + 10, round(dpi * 1.1))
             doc.rewrite_images(dpi_threshold=dpi_threshold, dpi_target=dpi, quality=quality)
-        doc.save(dest_path, garbage=4, deflate=True, clean=True)
+        doc.save(dest_path, garbage=3, deflate=True, clean=(dpi > 170))
     except RuntimeError:
         dest_path.unlink(missing_ok=True)
         raise
@@ -279,9 +279,11 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
 
 
 def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> None:
-    """Fast lightweight PDF optimization using PyPDF + Pillow C encoders."""
+    """Fast lightweight PDF optimization using PyPDF + direct JPEG stream rewriting."""
+    import io
     from PIL import Image
     from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, NumberObject
 
     if dpi <= 90:
         max_side, jpeg_quality = 1000, 55
@@ -325,7 +327,7 @@ def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> No
 
                 try:
                     orig_stream_len = len(getattr(img_file, "data", b"") or b"")
-                    if 0 < orig_stream_len < 32768:
+                    if 0 < orig_stream_len < 24576:
                         continue
 
                     pil_img = img_file.image
@@ -335,7 +337,7 @@ def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> No
                     w, h = pil_img.size
                     needs_resize = max(w, h) > max_side
                     # Skip re-encoding images that are already tightly compressed and within bounds
-                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.18:
+                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.16:
                         continue
 
                     working = pil_img
@@ -351,11 +353,33 @@ def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> No
                         scale = max_side / max(w, h)
                         working = working.resize(
                             (max(1, round(w * scale)), max(1, round(h * scale))),
-                            Image.Resampling.LANCZOS,
+                            Image.Resampling.BILINEAR,
                         )
 
-                    img_file.replace(working, quality=jpeg_quality, subsampling="4:2:0")
-                    replaced_any = True
+                    # Fast direct /DCTDecode stream replacement for opaque images (handles Flate scans too)
+                    stream_obj = ref.get_object() if ref is not None else None
+                    has_mask = (
+                        stream_obj is not None
+                        and (NameObject("/SMask") in stream_obj or NameObject("/Mask") in stream_obj)
+                    )
+                    if stream_obj is not None and not has_mask and hasattr(stream_obj, "set_data"):
+                        buf = io.BytesIO()
+                        working.save(buf, format="JPEG", quality=jpeg_quality, subsampling="4:2:0")
+                        jpeg_bytes = buf.getvalue()
+                        if orig_stream_len == 0 or len(jpeg_bytes) < orig_stream_len:
+                            cs = "/DeviceGray" if working.mode == "L" else "/DeviceRGB"
+                            stream_obj[NameObject("/Filter")] = NameObject("/DCTDecode")
+                            stream_obj[NameObject("/ColorSpace")] = NameObject(cs)
+                            stream_obj[NameObject("/BitsPerComponent")] = NumberObject(8)
+                            stream_obj[NameObject("/Width")] = NumberObject(working.width)
+                            stream_obj[NameObject("/Height")] = NumberObject(working.height)
+                            stream_obj.pop(NameObject("/DecodeParms"), None)
+                            stream_obj.pop(NameObject("/Decode"), None)
+                            stream_obj.set_data(jpeg_bytes)
+                            replaced_any = True
+                    else:
+                        img_file.replace(working, quality=jpeg_quality)
+                        replaced_any = True
                 except Exception:
                     continue
 
