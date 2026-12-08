@@ -31,6 +31,12 @@ def collect_diagnostics(config: dict[str, Any]) -> dict[str, Any]:
     except ImportError:
         pymupdf_version = None
 
+    try:
+        import pypdf
+        pypdf_version = getattr(pypdf, "__version__", "Installed")
+    except ImportError:
+        pypdf_version = None
+
     storage_checks: dict[str, dict[str, Any]] = {}
     for key in ("storage", "uploads", "compressed", "meta", "tmp"):
         directory: Path = config["paths"][key]
@@ -63,6 +69,10 @@ def collect_diagnostics(config: dict[str, Any]) -> dict[str, Any]:
             "pymupdf": {
                 "loaded": pymupdf_version is not None,
                 "version": pymupdf_version,
+            },
+            "pypdf": {
+                "loaded": pypdf_version is not None,
+                "version": pypdf_version,
             },
             "zipfile": {
                 "loaded": hasattr(zipfile, "ZipFile"),

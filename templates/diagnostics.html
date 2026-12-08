@@ -96,11 +96,20 @@
                             </dd>
                         </div>
                         <div class="diag-row">
-                            <dt>PyMuPDF (PDF Fallback Engine)</dt>
+                            <dt>PyMuPDF (Fast C PDF Engine)</dt>
                             <dd>
                                 {{ status_badge(diag.packages.pymupdf.loaded, 'Installed', 'Not Loaded', true) }}
                                 {% if diag.packages.pymupdf.version %}
                                     <small class="muted block">v{{ diag.packages.pymupdf.version }}</small>
+                                {% endif %}
+                            </dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>PyPDF (Lightweight PDF Engine)</dt>
+                            <dd>
+                                {{ status_badge(diag.packages.pypdf.loaded, 'Installed', 'Not Loaded', true) }}
+                                {% if diag.packages.pypdf.version %}
+                                    <small class="muted block">v{{ diag.packages.pypdf.version }}</small>
                                 {% endif %}
                             </dd>
                         </div>

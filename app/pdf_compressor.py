@@ -1,4 +1,4 @@
-"""PDF Compression Engine powered by Ghostscript with PyMuPDF fallback."""
+"""PDF Compression Engine powered by PyMuPDF, PyPDF+Pillow, and Ghostscript."""
 
 from __future__ import annotations
 
@@ -13,13 +13,21 @@ import time
 from pathlib import Path
 from typing import Any
 
-_CACHED_CAPS: dict[str, Any] | None = None
+_CACHED_GS_CAPS: dict[str, Any] | None = None
 _VERSION_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?)\b")
 
 
 def _check_pymupdf_available() -> bool:
     try:
         import pymupdf  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _check_pypdf_available() -> bool:
+    try:
+        import pypdf  # noqa: F401
         return True
     except ImportError:
         return False
@@ -80,90 +88,73 @@ def _find_ghostscript_binary(config: dict[str, Any]) -> tuple[str | None, str | 
     return None, None
 
 
-def _write_caps_cache(cache_file: Path | None, configured_bin: str, caps: dict[str, Any]) -> None:
-    if cache_file is None:
-        return
-    try:
-        cache_file.write_text(
-            json.dumps({"configured_bin": configured_bin, "caps": caps}),
-            encoding="utf-8",
-        )
-    except OSError:
-        pass
-
-
-def get_capabilities(config: dict[str, Any]) -> dict[str, Any]:
-    """Detect Ghostscript and PyMuPDF PDF compression capabilities."""
-    global _CACHED_CAPS
-    if _CACHED_CAPS is not None:
-        return _CACHED_CAPS
-
+def _detect_ghostscript_cached(config: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Detect Ghostscript once and cache its path/version for 10 minutes."""
+    global _CACHED_GS_CAPS
     configured_bin = str(config.get("ghostscript_binary") or "").strip()
+
+    if _CACHED_GS_CAPS is not None and _CACHED_GS_CAPS.get("configured_bin") == configured_bin:
+        return _CACHED_GS_CAPS.get("path"), _CACHED_GS_CAPS.get("version")
+
     tmp_dir: Path | None = config.get("paths", {}).get("tmp")
-    cache_file = (tmp_dir / "gs_caps_py.json") if tmp_dir is not None else None
+    cache_file = (tmp_dir / "gs_bin_py.json") if tmp_dir is not None else None
 
     if cache_file is not None and cache_file.is_file():
         try:
             if (time.time() - cache_file.stat().st_mtime) < 600:
                 cached = json.loads(cache_file.read_text(encoding="utf-8"))
-                if (
-                    isinstance(cached, dict)
-                    and cached.get("configured_bin") == configured_bin
-                    and isinstance(cached.get("caps"), dict)
-                ):
-                    cached_path = cached["caps"].get("ghostscript_path")
+                if isinstance(cached, dict) and cached.get("configured_bin") == configured_bin:
+                    cached_path = cached.get("path")
                     if cached_path is None or Path(cached_path).is_file() or shutil.which(cached_path):
-                        _CACHED_CAPS = cached["caps"]
-                        return _CACHED_CAPS
+                        _CACHED_GS_CAPS = cached
+                        return cached_path, cached.get("version")
         except (OSError, json.JSONDecodeError):
             pass
 
     gs_path, gs_version = _find_ghostscript_binary(config)
-    pymupdf_ok = _check_pymupdf_available()
+    info = {"configured_bin": configured_bin, "path": gs_path, "version": gs_version}
+    _CACHED_GS_CAPS = info
+    if cache_file is not None:
+        try:
+            cache_file.write_text(json.dumps(info), encoding="utf-8")
+        except OSError:
+            pass
+    return gs_path, gs_version
 
-    if gs_path is not None:
-        caps = {
-            "available": True,
-            "engine": "ghostscript",
-            "proc_open_enabled": True,
-            "ghostscript_path": gs_path,
-            "ghostscript_version": gs_version,
-            "pymupdf_pdf": pymupdf_ok,
-            "notice": None,
-        }
-        _write_caps_cache(cache_file, configured_bin, caps)
-        _CACHED_CAPS = caps
-        return caps
+
+def get_capabilities(config: dict[str, Any]) -> dict[str, Any]:
+    """Detect fastest available PDF compression engine (PyMuPDF > PyPDF > Ghostscript)."""
+    pymupdf_ok = _check_pymupdf_available()
+    pypdf_ok = _check_pypdf_available()
+    gs_path, gs_version = _detect_ghostscript_cached(config)
 
     if pymupdf_ok:
-        caps = {
-            "available": True,
-            "engine": "pymupdf",
-            "proc_open_enabled": True,
-            "ghostscript_path": None,
-            "ghostscript_version": None,
-            "pymupdf_pdf": True,
-            "notice": "Ghostscript binary was not found. Falling back to PyMuPDF for PDF optimization.",
-        }
-        _write_caps_cache(cache_file, configured_bin, caps)
-        _CACHED_CAPS = caps
-        return caps
+        engine = "pymupdf"
+    elif pypdf_ok:
+        engine = "pypdf"
+    elif gs_path is not None:
+        engine = "ghostscript"
+    else:
+        engine = "none"
 
-    caps = {
-        "available": False,
-        "engine": "none",
+    available = engine != "none"
+    notice = None
+    if not available:
+        notice = (
+            "PDF compression is currently unavailable because neither PyMuPDF, PyPDF, nor Ghostscript "
+            "was detected. Image compression remains fully operational."
+        )
+
+    return {
+        "available": available,
+        "engine": engine,
         "proc_open_enabled": True,
-        "ghostscript_path": None,
-        "ghostscript_version": None,
-        "pymupdf_pdf": False,
-        "notice": (
-            "PDF compression is currently unavailable because neither Ghostscript nor PyMuPDF was detected. "
-            "Install Ghostscript or PyMuPDF. Image compression remains fully operational."
-        ),
+        "ghostscript_path": gs_path,
+        "ghostscript_version": gs_version,
+        "pymupdf_pdf": pymupdf_ok,
+        "pypdf_pdf": pypdf_ok,
+        "notice": notice,
     }
-    _write_caps_cache(cache_file, configured_bin, caps)
-    _CACHED_CAPS = caps
-    return caps
 
 
 def _validate_pdf_file(source_path: Path) -> None:
@@ -259,7 +250,7 @@ def _run_ghostscript(
 
 
 def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> None:
-    """Fallback PDF optimization using PyMuPDF when Ghostscript is unavailable."""
+    """Fast PDF optimization using PyMuPDF (up to ~25x faster than Ghostscript)."""
     import pymupdf
 
     try:
@@ -272,7 +263,6 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
             raise RuntimeError(
                 "This PDF is password-protected and cannot be compressed without its open password."
             )
-        # Re-compress streams, deduplicate objects, and clean content
         if hasattr(doc, "rewrite_images"):
             quality = 60 if dpi <= 100 else (75 if dpi <= 180 else 85)
             dpi_threshold = max(dpi + 10, round(dpi * 1.1))
@@ -288,13 +278,107 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
         doc.close()
 
 
+def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> None:
+    """Fast lightweight PDF optimization using PyPDF + Pillow C encoders."""
+    from PIL import Image
+    from pypdf import PdfReader, PdfWriter
+
+    if dpi <= 90:
+        max_side, jpeg_quality = 1000, 55
+    elif dpi <= 170:
+        max_side, jpeg_quality = 1600, 72
+    else:
+        max_side, jpeg_quality = 2400, 84
+
+    try:
+        reader = PdfReader(str(source_path))
+        if reader.is_encrypted:
+            try:
+                if reader.decrypt("") == 0:
+                    raise RuntimeError(
+                        "This PDF is password-protected and cannot be compressed without its open password."
+                    )
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                raise RuntimeError(
+                    "This PDF is password-protected and cannot be compressed without its open password."
+                ) from exc
+
+        writer = PdfWriter(clone_from=reader)
+        seen_refs: set[tuple[int, int]] = set()
+
+        for page in writer.pages:
+            try:
+                page.compress_content_streams(level=4)
+            except Exception:
+                pass
+
+            try:
+                images = list(page.images)
+            except Exception:
+                images = []
+
+            for img_file in images:
+                ref = getattr(img_file, "indirect_reference", None)
+                if ref is not None:
+                    key = (ref.idnum, ref.generation)
+                    if key in seen_refs:
+                        continue
+                    seen_refs.add(key)
+
+                try:
+                    pil_img = img_file.image
+                    if pil_img is None:
+                        continue
+                    # Preserve 1-bit bi-level scans or small icons as-is if already compact
+                    if pil_img.mode == "1":
+                        continue
+
+                    orig_stream_len = len(getattr(img_file, "data", b"") or b"")
+                    working = pil_img
+                    if working.mode in ("RGBA", "LA", "PA"):
+                        rgba = working.convert("RGBA")
+                        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                        bg.paste(rgba, mask=rgba.split()[3])
+                        working = bg
+                    elif working.mode not in ("RGB", "L"):
+                        working = working.convert("RGB")
+
+                    w, h = working.size
+                    if max(w, h) > max_side:
+                        scale = max_side / max(w, h)
+                        working = working.resize(
+                            (max(1, round(w * scale)), max(1, round(h * scale))),
+                            Image.Resampling.LANCZOS,
+                        )
+
+                    # Skip replacing if already tiny and not resized
+                    if working.size == pil_img.size and 0 < orig_stream_len < 8192:
+                        continue
+
+                    img_file.replace(working, quality=jpeg_quality)
+                except Exception:
+                    continue
+
+        writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=True)
+        with dest_path.open("wb") as out_fh:
+            writer.write(out_fh)
+    except RuntimeError:
+        dest_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        dest_path.unlink(missing_ok=True)
+        raise RuntimeError(f"PyPDF compression failed: {exc}") from exc
+
+
 def compress_pdf(
     source_path: Path,
     dest_path: Path,
     options: dict[str, Any],
     config: dict[str, Any],
 ) -> dict[str, Any]:
-    """Compress a PDF file using Ghostscript or PyMuPDF fallback."""
+    """Compress a PDF file using the fastest available engine."""
     caps = get_capabilities(config)
     if not caps["available"]:
         raise RuntimeError(caps.get("notice") or "PDF compression is not available on this server.")
@@ -319,17 +403,34 @@ def compress_pdf(
     dpi = int(raw_dpi) if raw_dpi else int(preset_cfg["pdf_dpi"])
     dpi = max(int(config["pdf"]["min_dpi"]), min(int(config["pdf"]["max_dpi"]), dpi))
 
-    if caps["engine"] == "ghostscript" and caps.get("ghostscript_path"):
+    engine_used = caps["engine"]
+    if engine_used == "pymupdf":
+        _compress_pdf_with_pymupdf(source_path, dest_path, dpi)
+    elif engine_used == "pypdf":
+        try:
+            _compress_pdf_with_pypdf(source_path, dest_path, dpi)
+        except RuntimeError as exc:
+            # If encrypted, surface immediately; otherwise fall back to Ghostscript if available
+            if "password-protected" in str(exc).lower() or not caps.get("ghostscript_path"):
+                raise
+            engine_used = "ghostscript"
+            _run_ghostscript(
+                caps["ghostscript_path"],
+                source_path,
+                dest_path,
+                pdf_setting,
+                dpi,
+                int(config.get("ghostscript_timeout_seconds", 90)),
+            )
+    else:
         _run_ghostscript(
             caps["ghostscript_path"],
             source_path,
             dest_path,
             pdf_setting,
             dpi,
-            int(config.get("ghostscript_timeout_seconds", 300)),
+            int(config.get("ghostscript_timeout_seconds", 90)),
         )
-    else:
-        _compress_pdf_with_pymupdf(source_path, dest_path, dpi)
 
     compressed_size = dest_path.stat().st_size if dest_path.is_file() else 0
     if compressed_size <= 0:
@@ -342,7 +443,7 @@ def compress_pdf(
         shutil.copy2(source_path, dest_path)
 
         return {
-            "engine": caps["engine"],
+            "engine": engine_used,
             "output_path": dest_path,
             "output_ext": "pdf",
             "output_mime": "application/pdf",
@@ -355,7 +456,7 @@ def compress_pdf(
         }
 
     return {
-        "engine": caps["engine"],
+        "engine": engine_used,
         "output_path": dest_path,
         "output_ext": "pdf",
         "output_mime": "application/pdf",
@@ -364,9 +465,5 @@ def compress_pdf(
         "kept_original": False,
         "dpi_used": dpi,
         "pdf_setting": pdf_setting,
-        "note": (
-            "Processed with PyMuPDF fallback (Ghostscript unavailable)."
-            if caps["engine"] == "pymupdf"
-            else None
-        ),
+        "note": None,
     }
