@@ -30,7 +30,7 @@
         activeWorkers: 0,
         concurrencyLimit: Math.min(8, Math.max(4, navigator.hardwareConcurrency || 4)),
         activeServerUploads: 0,
-        serverConcurrencyLimit: IS_LOCALHOST ? 6 : 1,
+        serverConcurrencyLimit: IS_LOCALHOST ? 6 : 2,
         serverSlotQueue: [],
     };
 

@@ -282,13 +282,13 @@ def _compress_pdf_with_pypdf(
     source_path: Path,
     dest_path: Path,
     dpi: int,
-    time_budget_seconds: float = 45.0,
+    time_budget_seconds: float = 35.0,
 ) -> None:
-    """Fast lightweight PDF optimization using PyPDF + direct JPEG stream rewriting."""
+    """Fast lightweight PDF optimization using PyPDF + direct EncodedStreamObject JPEG replacement."""
     import io
     from PIL import Image
     from pypdf import PdfReader, PdfWriter
-    from pypdf.generic import NameObject, NumberObject
+    from pypdf.generic import EncodedStreamObject, NameObject, NumberObject
 
     started = time.monotonic()
 
@@ -323,24 +323,47 @@ def _compress_pdf_with_pypdf(
                 break
 
             try:
-                page_images = page.images
+                xobjects = None
+                resources = page.get("/Resources")
+                if resources is not None:
+                    res_obj = resources.get_object()
+                    if isinstance(res_obj, dict) and "/XObject" in res_obj:
+                        xobj_candidate = res_obj["/XObject"]
+                        xobjects = xobj_candidate.get_object() if hasattr(xobj_candidate, "get_object") else xobj_candidate
+                image_keys = page.images.keys()
             except Exception:
                 continue
 
-            for img_file in page_images:
+            for key in image_keys:
                 if (time.monotonic() - started) >= time_budget_seconds:
                     break
 
+                # Skip duplicate top-level XObject references BEFORE decoding image pixels
+                if isinstance(key, str) and xobjects is not None and hasattr(xobjects, "raw_get"):
+                    try:
+                        raw_ref = xobjects.raw_get(key)
+                        if hasattr(raw_ref, "idnum"):
+                            ref_key = (raw_ref.idnum, raw_ref.generation)
+                            if ref_key in seen_refs:
+                                continue
+                    except Exception:
+                        pass
+
+                try:
+                    img_file = page.images[key]
+                except Exception:
+                    continue
+
                 ref = getattr(img_file, "indirect_reference", None)
                 if ref is not None:
-                    key = (ref.idnum, ref.generation)
-                    if key in seen_refs:
+                    ref_key = (ref.idnum, ref.generation)
+                    if ref_key in seen_refs:
                         continue
-                    seen_refs.add(key)
+                    seen_refs.add(ref_key)
 
                 try:
                     orig_stream_len = len(getattr(img_file, "data", b"") or b"")
-                    if 0 < orig_stream_len < 24576:
+                    if 0 < orig_stream_len < 16384:
                         continue
 
                     pil_img = img_file.image
@@ -350,7 +373,7 @@ def _compress_pdf_with_pypdf(
                     w, h = pil_img.size
                     needs_resize = max(w, h) > max_side
                     # Skip re-encoding images that are already tightly compressed and within bounds
-                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.16:
+                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.14:
                         continue
 
                     working = pil_img
@@ -369,26 +392,33 @@ def _compress_pdf_with_pypdf(
                             Image.Resampling.BILINEAR,
                         )
 
-                    # Fast direct /DCTDecode stream replacement for opaque images (handles Flate scans too)
                     stream_obj = ref.get_object() if ref is not None else None
                     has_mask = (
                         stream_obj is not None
                         and (NameObject("/SMask") in stream_obj or NameObject("/Mask") in stream_obj)
                     )
-                    if stream_obj is not None and not has_mask and hasattr(stream_obj, "set_data"):
+
+                    if (
+                        ref is not None
+                        and not has_mask
+                        and 0 < ref.idnum <= len(writer._objects)
+                    ):
                         buf = io.BytesIO()
                         working.save(buf, format="JPEG", quality=jpeg_quality, subsampling="4:2:0")
                         jpeg_bytes = buf.getvalue()
                         if orig_stream_len == 0 or len(jpeg_bytes) < orig_stream_len:
                             cs = "/DeviceGray" if working.mode == "L" else "/DeviceRGB"
-                            stream_obj[NameObject("/Filter")] = NameObject("/DCTDecode")
-                            stream_obj[NameObject("/ColorSpace")] = NameObject(cs)
-                            stream_obj[NameObject("/BitsPerComponent")] = NumberObject(8)
-                            stream_obj[NameObject("/Width")] = NumberObject(working.width)
-                            stream_obj[NameObject("/Height")] = NumberObject(working.height)
-                            stream_obj.pop(NameObject("/DecodeParms"), None)
-                            stream_obj.pop(NameObject("/Decode"), None)
-                            stream_obj.set_data(jpeg_bytes)
+                            new_stream = EncodedStreamObject()
+                            new_stream[NameObject("/Type")] = NameObject("/XObject")
+                            new_stream[NameObject("/Subtype")] = NameObject("/Image")
+                            new_stream[NameObject("/Width")] = NumberObject(working.width)
+                            new_stream[NameObject("/Height")] = NumberObject(working.height)
+                            new_stream[NameObject("/ColorSpace")] = NameObject(cs)
+                            new_stream[NameObject("/BitsPerComponent")] = NumberObject(8)
+                            new_stream[NameObject("/Filter")] = NameObject("/DCTDecode")
+                            new_stream._data = jpeg_bytes
+                            new_stream.indirect_reference = ref
+                            writer._objects[ref.idnum - 1] = new_stream
                             replaced_any = True
                     else:
                         img_file.replace(working, quality=jpeg_quality)
@@ -396,7 +426,7 @@ def _compress_pdf_with_pypdf(
                 except Exception:
                     continue
 
-        if replaced_any and (time.monotonic() - started) < min(30.0, time_budget_seconds):
+        if replaced_any and (time.monotonic() - started) < min(25.0, time_budget_seconds):
             writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=False)
         with dest_path.open("wb") as out_fh:
             writer.write(out_fh)
