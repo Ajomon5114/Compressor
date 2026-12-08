@@ -307,13 +307,9 @@ def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> No
 
         writer = PdfWriter(clone_from=reader)
         seen_refs: set[tuple[int, int]] = set()
+        replaced_any = False
 
         for page in writer.pages:
-            try:
-                page.compress_content_streams(level=4)
-            except Exception:
-                pass
-
             try:
                 images = list(page.images)
             except Exception:
@@ -328,14 +324,20 @@ def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> No
                     seen_refs.add(key)
 
                 try:
-                    pil_img = img_file.image
-                    if pil_img is None:
-                        continue
-                    # Preserve 1-bit bi-level scans or small icons as-is if already compact
-                    if pil_img.mode == "1":
+                    orig_stream_len = len(getattr(img_file, "data", b"") or b"")
+                    if 0 < orig_stream_len < 32768:
                         continue
 
-                    orig_stream_len = len(getattr(img_file, "data", b"") or b"")
+                    pil_img = img_file.image
+                    if pil_img is None or pil_img.mode == "1":
+                        continue
+
+                    w, h = pil_img.size
+                    needs_resize = max(w, h) > max_side
+                    # Skip re-encoding images that are already tightly compressed and within bounds
+                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.18:
+                        continue
+
                     working = pil_img
                     if working.mode in ("RGBA", "LA", "PA"):
                         rgba = working.convert("RGBA")
@@ -345,23 +347,20 @@ def _compress_pdf_with_pypdf(source_path: Path, dest_path: Path, dpi: int) -> No
                     elif working.mode not in ("RGB", "L"):
                         working = working.convert("RGB")
 
-                    w, h = working.size
-                    if max(w, h) > max_side:
+                    if needs_resize:
                         scale = max_side / max(w, h)
                         working = working.resize(
                             (max(1, round(w * scale)), max(1, round(h * scale))),
                             Image.Resampling.LANCZOS,
                         )
 
-                    # Skip replacing if already tiny and not resized
-                    if working.size == pil_img.size and 0 < orig_stream_len < 8192:
-                        continue
-
-                    img_file.replace(working, quality=jpeg_quality)
+                    img_file.replace(working, quality=jpeg_quality, subsampling="4:2:0")
+                    replaced_any = True
                 except Exception:
                     continue
 
-        writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=True)
+        if replaced_any:
+            writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=False)
         with dest_path.open("wb") as out_fh:
             writer.write(out_fh)
     except RuntimeError:
