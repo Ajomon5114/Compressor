@@ -30,7 +30,7 @@
         activeWorkers: 0,
         concurrencyLimit: IS_LOCALHOST
             ? Math.min(8, Math.max(4, navigator.hardwareConcurrency || 4))
-            : 4,
+            : 2,
     };
 
     // DOM References

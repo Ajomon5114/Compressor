@@ -108,7 +108,7 @@ def _encode_image_bytes(
             "format": "JPEG",
             "quality": quality,
             "optimize": not fast_probe,
-            "progressive": not fast_probe,
+            "progressive": (not fast_probe) and quality > 60,
             "subsampling": "4:2:0",
         }
         save_kwargs.update(metadata_kwargs)
@@ -119,24 +119,27 @@ def _encode_image_bytes(
         save_kwargs = {
             "format": "WEBP",
             "quality": quality,
-            # method=2 is ~2.5x faster than method=4 while keeping nearly identical size;
-            # method=0 is fastest for binary-search probe iterations.
-            "method": 0 if fast_probe else 2,
+            # method=1 gives fast encoding on shared/cloud CPUs; method=0 for probes
+            "method": 0 if fast_probe else 1,
         }
         save_kwargs.update(metadata_kwargs)
         img.save(buf, **save_kwargs)
         return buf.getvalue()
 
     if target_format == "png":
-        png_level = 1 if fast_probe else (5 if quality <= 55 else 4)
+        png_level = 1 if fast_probe else 3
 
-        # Dual-pass when quality <= 75 in standard mode: run fast FASTOCTREE first, then lossless
+        # Dual-pass when quality <= 75 in standard mode: run fast FASTOCTREE first
         if not palette_quantize and not fast_probe and quality <= 75:
             colors = max(32, min(255, round((quality / 80.0) * 255)))
             quantized = _quantize_for_png(img, colors)
             pal_buf = io.BytesIO()
             quantized.save(pal_buf, format="PNG", compress_level=png_level, **metadata_kwargs)
             pal_bytes = pal_buf.getvalue()
+
+            # Short-circuit if quantized PNG already achieved strong reduction
+            if len(pal_bytes) <= (img.width * img.height):
+                return pal_bytes
 
             lossless_buf = io.BytesIO()
             img.save(lossless_buf, format="PNG", compress_level=png_level, **metadata_kwargs)

@@ -187,7 +187,7 @@ def _run_ghostscript(
     timeout_seconds: int,
 ) -> None:
     """Execute Ghostscript safely via subprocess.run without shell interpolation."""
-    threads = min(16, max(4, os.cpu_count() or 8))
+    threads = min(4, max(1, os.cpu_count() or 2))
 
     command = [
         gs_binary,
@@ -204,7 +204,7 @@ def _run_ghostscript(
         "-dCompressPages=true",
         "-dUseFlateCompression=true",
         f"-dNumRenderingThreads={threads}",
-        "-dBufferSpace=67108864",
+        "-dBufferSpace=33554432",
         "-dDetectDuplicateImages=true",
         "-dCompressFonts=true",
         "-dSubsetFonts=true",
