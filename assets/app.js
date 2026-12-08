@@ -28,9 +28,10 @@
         items: [],      // { uid, file, thumbUrl, status, progress, phase, result, error }
         isProcessing: false,
         activeWorkers: 0,
-        concurrencyLimit: IS_LOCALHOST
-            ? Math.min(8, Math.max(4, navigator.hardwareConcurrency || 4))
-            : 1,
+        concurrencyLimit: Math.min(8, Math.max(4, navigator.hardwareConcurrency || 4)),
+        activeServerUploads: 0,
+        serverConcurrencyLimit: IS_LOCALHOST ? 6 : 2,
+        serverSlotQueue: [],
     };
 
     // DOM References
@@ -893,6 +894,25 @@
         }
     }
 
+    function acquireServerSlot() {
+        if (state.activeServerUploads < state.serverConcurrencyLimit) {
+            state.activeServerUploads++;
+            return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+            state.serverSlotQueue.push(resolve);
+        });
+    }
+
+    function releaseServerSlot() {
+        const nextResolve = state.serverSlotQueue.shift();
+        if (nextResolve) {
+            nextResolve();
+        } else {
+            state.activeServerUploads = Math.max(0, state.activeServerUploads - 1);
+        }
+    }
+
     async function uploadAndCompressItem(item, options) {
         const localPayload = await tryCompressImageInBrowser(item, options);
         if (localPayload) {
@@ -904,145 +924,147 @@
             return;
         }
 
-        const chunkBytes = state.status?.limits?.chunk_size_bytes || (8 * 1024 * 1024);
-        const singleCap  = state.status?.limits?.single_request_max_bytes || (60 * 1024 * 1024);
-        const useChunks  = item.file.size > Math.min(chunkBytes, Math.floor(singleCap * 0.8));
-
-        let cancelled = false;
-        let abortActive = null;
-        let activeUploadId = null;
-
-        item.cancelUpload = () => {
-            cancelled = true;
-            if (abortActive) abortActive();
-        };
-
-        item.status = 'uploading';
-        item.progress = 0;
-        item.error = null;
-        refreshSingleCard(item);
-
+        await acquireServerSlot();
         try {
-            let finalXhr;
+            const chunkBytes = state.status?.limits?.chunk_size_bytes || (8 * 1024 * 1024);
+            const singleCap  = state.status?.limits?.single_request_max_bytes || (60 * 1024 * 1024);
+            const useChunks  = item.file.size > Math.min(chunkBytes, Math.floor(singleCap * 0.8));
 
-            if (!useChunks) {
-                const buildForm = () => {
-                    const formData = new FormData();
-                    formData.append('file', item.file, item.file.name);
-                    formData.append('response_mode', 'binary');
-                    for (const [key, val] of Object.entries(options)) {
-                        if (val !== '') formData.append(key, val);
-                    }
-                    return formData;
-                };
+            let cancelled = false;
+            let abortActive = null;
+            let activeUploadId = null;
 
-                finalXhr = await sendXhrWithRetry(
-                    buildForm,
-                    'blob',
-                    (ratio) => {
-                        const pct = Math.min(99, Math.round(ratio * 100));
-                        item.progress = pct;
-                        if (pct >= 99) item.status = 'processing';
-                        updateCardProgress(item);
-                    },
-                    (fn) => { abortActive = fn; },
-                    () => cancelled
-                );
-            } else {
-                activeUploadId = randomHexToken();
-                const totalChunks = Math.ceil(item.file.size / chunkBytes);
+            item.cancelUpload = () => {
+                cancelled = true;
+                if (abortActive) abortActive();
+            };
 
-                for (let idx = 0; idx < totalChunks; idx++) {
-                    if (cancelled) throw new Error('Upload cancelled.');
-                    const start = idx * chunkBytes;
-                    const end = Math.min(item.file.size, start + chunkBytes);
-                    const slice = item.file.slice(start, end);
-                    const isLast = idx === totalChunks - 1;
+            item.status = 'uploading';
+            item.progress = 0;
+            item.error = null;
+            refreshSingleCard(item);
 
-                    const buildChunkForm = () => {
+            try {
+                let finalXhr;
+
+                if (!useChunks) {
+                    const buildForm = () => {
                         const formData = new FormData();
-                        formData.append('file', slice, item.file.name);
-                        formData.append('upload_id', activeUploadId);
-                        formData.append('chunk_index', String(idx));
-                        formData.append('total_chunks', String(totalChunks));
-                        formData.append('original_name', item.file.name);
-
-                        if (isLast) {
-                            formData.append('response_mode', 'binary');
-                            for (const [key, val] of Object.entries(options)) {
-                                if (val !== '') formData.append(key, val);
-                            }
+                        formData.append('file', item.file, item.file.name);
+                        formData.append('response_mode', 'binary');
+                        for (const [key, val] of Object.entries(options)) {
+                            if (val !== '') formData.append(key, val);
                         }
                         return formData;
                     };
 
-                    const xhr = await sendXhrWithRetry(
-                        buildChunkForm,
-                        isLast ? 'blob' : 'text',
+                    finalXhr = await sendXhrWithRetry(
+                        buildForm,
+                        'blob',
                         (ratio) => {
-                            const overall = (idx + ratio) / totalChunks;
-                            const pct = Math.min(99, Math.round(overall * 100));
+                            const pct = Math.min(99, Math.round(ratio * 100));
                             item.progress = pct;
-                            if (isLast && ratio >= 0.99) {
-                                item.status = 'processing';
-                            }
+                            if (pct >= 99) item.status = 'processing';
                             updateCardProgress(item);
                         },
                         (fn) => { abortActive = fn; },
                         () => cancelled
                     );
+                } else {
+                    activeUploadId = randomHexToken();
+                    const totalChunks = Math.ceil(item.file.size / chunkBytes);
 
-                    if (!isLast) {
-                        let ack = null;
-                        try { ack = JSON.parse(xhr.responseText); } catch { ack = null; }
-                        if (xhr.status < 200 || xhr.status >= 300 || !ack?.ok) {
-                            const msg = ack?.error || await extractErrorMessage(xhr);
-                            throw new Error(msg);
+                    for (let idx = 0; idx < totalChunks; idx++) {
+                        if (cancelled) throw new Error('Upload cancelled.');
+                        const start = idx * chunkBytes;
+                        const end = Math.min(item.file.size, start + chunkBytes);
+                        const slice = item.file.slice(start, end);
+                        const isLast = idx === totalChunks - 1;
+
+                        const buildChunkForm = () => {
+                            const formData = new FormData();
+                            formData.append('file', slice, item.file.name);
+                            formData.append('upload_id', activeUploadId);
+                            formData.append('chunk_index', String(idx));
+                            formData.append('total_chunks', String(totalChunks));
+                            formData.append('original_name', item.file.name);
+
+                            if (isLast) {
+                                formData.append('response_mode', 'binary');
+                                for (const [key, val] of Object.entries(options)) {
+                                    if (val !== '') formData.append(key, val);
+                                }
+                            }
+                            return formData;
+                        };
+
+                        const xhr = await sendXhrWithRetry(
+                            buildChunkForm,
+                            isLast ? 'blob' : 'text',
+                            (ratio) => {
+                                const overall = (idx + ratio) / totalChunks;
+                                const pct = Math.min(99, Math.round(overall * 100));
+                                item.progress = pct;
+                                if (isLast && ratio >= 0.99) {
+                                    item.status = 'processing';
+                                }
+                                updateCardProgress(item);
+                            },
+                            (fn) => { abortActive = fn; },
+                            () => cancelled
+                        );
+
+                        if (!isLast) {
+                            let ack = null;
+                            try { ack = JSON.parse(xhr.responseText); } catch { ack = null; }
+                            if (xhr.status < 200 || xhr.status >= 300 || !ack?.ok) {
+                                const msg = ack?.error || await extractErrorMessage(xhr);
+                                throw new Error(msg);
+                            }
+                        } else {
+                            finalXhr = xhr;
                         }
-                        if (!IS_LOCALHOST) {
-                            await sleep(250);
-                        }
-                    } else {
-                        finalXhr = xhr;
                     }
                 }
-            }
 
-            item.status = 'processing';
-            item.progress = 100;
-            updateCardProgress(item);
+                item.status = 'processing';
+                item.progress = 100;
+                updateCardProgress(item);
 
-            const metaHeader = finalXhr.getResponseHeader('X-Compress-Meta');
-            const payload = decodeMetaHeader(metaHeader);
+                const metaHeader = finalXhr.getResponseHeader('X-Compress-Meta');
+                const payload = decodeMetaHeader(metaHeader);
 
-            if (finalXhr.status >= 200 && finalXhr.status < 300 && payload && payload.ok) {
-                const blob = payload.kept_original
-                    ? item.file
-                    : (finalXhr.response instanceof Blob ? finalXhr.response : null);
+                if (finalXhr.status >= 200 && finalXhr.status < 300 && payload && payload.ok) {
+                    const blob = payload.kept_original
+                        ? item.file
+                        : (finalXhr.response instanceof Blob ? finalXhr.response : null);
 
-                if (!blob) {
-                    throw new Error('Server returned an empty compressed payload.');
+                    if (!blob) {
+                        throw new Error('Server returned an empty compressed payload.');
+                    }
+
+                    payload.blob = blob;
+                    payload.blobUrl = URL.createObjectURL(blob);
+                    item.status = 'done';
+                    item.result = payload;
+                } else {
+                    throw new Error(await extractErrorMessage(finalXhr));
                 }
-
-                payload.blob = blob;
-                payload.blobUrl = URL.createObjectURL(blob);
-                item.status = 'done';
-                item.result = payload;
-            } else {
-                throw new Error(await extractErrorMessage(finalXhr));
-            }
-        } catch (err) {
-            item.status = 'error';
-            item.error = err?.message || 'Upload failed.';
-            if (activeUploadId && cancelled) {
-                const cleanup = new FormData();
-                cleanup.append('action', 'abort_chunk');
-                cleanup.append('upload_id', activeUploadId);
-                navigator.sendBeacon?.('compress.php', cleanup);
+            } catch (err) {
+                item.status = 'error';
+                item.error = err?.message || 'Upload failed.';
+                if (activeUploadId && cancelled) {
+                    const cleanup = new FormData();
+                    cleanup.append('action', 'abort_chunk');
+                    cleanup.append('upload_id', activeUploadId);
+                    navigator.sendBeacon?.('compress.php', cleanup);
+                }
+            } finally {
+                item.cancelUpload = null;
+                refreshSingleCard(item);
             }
         } finally {
-            item.cancelUpload = null;
-            refreshSingleCard(item);
+            releaseServerSlot();
         }
     }
 
@@ -1081,13 +1103,10 @@
             state.activeWorkers++;
             try {
                 while (true) {
-                    if (state.activeWorkers > state.concurrencyLimit) break;
                     const next = state.items.find((i) => i.status === 'queued');
                     if (!next) break;
+                    next.status = 'processing';
                     await uploadAndCompressItem(next, options);
-                    if (!IS_LOCALHOST && state.items.some((i) => i.status === 'queued')) {
-                        await sleep(500);
-                    }
                 }
             } finally {
                 state.activeWorkers--;
