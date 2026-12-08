@@ -1,0 +1,182 @@
+{% macro status_badge(ok, ok_text='Available', fail_text='Unavailable', warn_only=false) -%}
+    {% if ok -%}
+        <span class="diag-badge diag-badge--ok">{{ ok_text }}</span>
+    {%- else -%}
+        <span class="diag-badge {{ 'diag-badge--warn' if warn_only else 'diag-badge--fail' }}">{{ fail_text }}</span>
+    {%- endif %}
+{%- endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Server Diagnostics — {{ app_name }}</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.ico">
+    <link rel="stylesheet" href="assets/style.css?v={{ css_version }}">
+</head>
+<body>
+    <div class="app-shell">
+        <header class="topbar">
+            <div class="topbar-brand">
+                <a href="/" class="brand-link">
+                    <span class="brand-mark" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                            <polyline points="7 10 12 15 17 10"/>
+                            <line x1="12" y1="15" x2="12" y2="3"/>
+                        </svg>
+                    </span>
+                    <span class="brand-text">
+                        <strong>{{ app_name }}</strong>
+                        <small>Server Diagnostics (Python)</small>
+                    </span>
+                </a>
+            </div>
+            <nav class="topbar-actions">
+                <a href="/diagnostics?format=json" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">JSON Output</a>
+                <a href="/" class="btn btn-primary btn-sm">Back to Compressor</a>
+            </nav>
+        </header>
+
+        <main class="main-content diag-layout">
+            <section class="card diag-summary-card">
+                <div class="card-header">
+                    <div>
+                        <h1>Environment &amp; Engine Readiness</h1>
+                        <p class="muted">Real-time verification of Python runtime, Pillow, PyMuPDF, Ghostscript binary, upload limits, and storage permissions.</p>
+                    </div>
+                    <a href="/diagnostics" class="btn btn-secondary btn-sm">Re-check</a>
+                </div>
+
+                {% if diag.engines.image.notice %}
+                    <div class="notice notice--warn">{{ diag.engines.image.notice }}</div>
+                {% endif %}
+
+                {% if diag.engines.pdf.notice %}
+                    <div class="notice notice--info">{{ diag.engines.pdf.notice }}</div>
+                {% endif %}
+            </section>
+
+            <div class="diag-grid">
+                <!-- Python Runtime -->
+                <section class="card">
+                    <h2>Python Runtime</h2>
+                    <dl class="diag-list">
+                        <div class="diag-row">
+                            <dt>Python Version (3.10+ required)</dt>
+                            <dd>{{ diag.python.version }} {{ status_badge(diag.python.meets_minimum, 'OK', 'Upgrade Needed') }}</dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>Implementation / OS</dt>
+                            <dd><code>{{ diag.python.implementation }}</code> / <code>{{ diag.python.os_family }}</code></dd>
+                        </div>
+                        <div class="diag-row diag-row--stack">
+                            <dt>Interpreter Path</dt>
+                            <dd><code class="code-wrap">{{ diag.python.executable }}</code></dd>
+                        </div>
+                    </dl>
+                </section>
+
+                <!-- Python Packages -->
+                <section class="card">
+                    <h2>Python Libraries</h2>
+                    <dl class="diag-list">
+                        <div class="diag-row">
+                            <dt>Pillow (Image Engine)</dt>
+                            <dd>
+                                {{ status_badge(diag.packages.pillow.loaded, 'Installed', 'Not Loaded') }}
+                                {% if diag.packages.pillow.version %}
+                                    <small class="muted block">
+                                        v{{ diag.packages.pillow.version }} —
+                                        JPG: {{ 'Yes' if diag.packages.pillow.jpeg else 'No' }},
+                                        PNG: {{ 'Yes' if diag.packages.pillow.png else 'No' }},
+                                        WebP: {{ 'Yes' if diag.packages.pillow.webp else 'No' }}
+                                    </small>
+                                {% endif %}
+                            </dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>PyMuPDF (PDF Fallback Engine)</dt>
+                            <dd>
+                                {{ status_badge(diag.packages.pymupdf.loaded, 'Installed', 'Not Loaded', true) }}
+                                {% if diag.packages.pymupdf.version %}
+                                    <small class="muted block">v{{ diag.packages.pymupdf.version }}</small>
+                                {% endif %}
+                            </dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>zipfile (Batch .zip Download)</dt>
+                            <dd>{{ status_badge(diag.packages.zipfile.loaded, 'Enabled', 'Missing') }}</dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>Magic-Byte MIME Validator</dt>
+                            <dd>{{ status_badge(diag.packages.magic_bytes.loaded, 'Enabled', 'Missing') }}</dd>
+                        </div>
+                    </dl>
+                </section>
+
+                <!-- Compression Engines -->
+                <section class="card">
+                    <h2>Active Compression Engines</h2>
+                    <dl class="diag-list">
+                        <div class="diag-row">
+                            <dt>Image Engine</dt>
+                            <dd>
+                                <strong>{{ diag.engines.image.engine | upper }}</strong>
+                                {{ status_badge(diag.engines.image.available, 'Ready', 'Unavailable') }}
+                            </dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>WebP Support</dt>
+                            <dd>{{ status_badge(diag.engines.image.webp_supported, 'Supported', 'Unsupported', true) }}</dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>PDF Engine</dt>
+                            <dd>
+                                <strong>{{ diag.engines.pdf.engine | upper }}</strong>
+                                {{ status_badge(diag.engines.pdf.available, 'Ready', 'Unavailable', true) }}
+                            </dd>
+                        </div>
+                        <div class="diag-row diag-row--stack">
+                            <dt>Ghostscript Binary</dt>
+                            <dd>
+                                {% if diag.engines.pdf.ghostscript_path %}
+                                    <code>{{ diag.engines.pdf.ghostscript_path }}</code>
+                                    <small class="muted block">Version {{ diag.engines.pdf.ghostscript_version }}</small>
+                                {% else %}
+                                    <span class="muted">Not detected (set <code>GHOSTSCRIPT_BINARY</code> env var if installed in a custom path)</span>
+                                {% endif %}
+                            </dd>
+                        </div>
+                    </dl>
+                </section>
+
+                <!-- Upload Limits & Storage -->
+                <section class="card">
+                    <h2>Upload Limits &amp; Storage</h2>
+                    <dl class="diag-list">
+                        <div class="diag-row">
+                            <dt>Effective Max Single File</dt>
+                            <dd><strong>{{ diag.limits.effective_max_human }}</strong></dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>Single Request / Chunk Size</dt>
+                            <dd><code>{{ diag.limits.single_request_max_human }}</code> / <code>{{ diag.limits.chunk_size_human }}</code></dd>
+                        </div>
+                        <div class="diag-row">
+                            <dt>Auto-Cleanup Retention</dt>
+                            <dd>{{ diag.limits.gc_ttl_minutes }} minutes</dd>
+                        </div>
+                        {% for name, info in diag.storage.directories.items() %}
+                            <div class="diag-row">
+                                <dt>storage/{{ '' if name == 'storage' else name ~ '/' }}</dt>
+                                <dd>{{ status_badge(info.exists and info.writable, 'Writable', 'Not Writable') }}</dd>
+                            </div>
+                        {% endfor %}
+                    </dl>
+                </section>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

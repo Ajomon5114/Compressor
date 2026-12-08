@@ -1,0 +1,30 @@
+# ==============================================================================
+# Strict Storage Protection
+# Prevents any direct HTTP access or script execution inside storage/.
+# All file serving MUST go through download.php.
+# ==============================================================================
+
+Options -Indexes -ExecCGI
+
+# Disable PHP engine if mod_php is active
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php8.c>
+    php_flag engine off
+</IfModule>
+
+# Strip script handlers as defense in depth
+RemoveHandler .php .phtml .php3 .php4 .php5 .php7 .php8 .phps .cgi .pl .py .jsp .asp .sh
+RemoveType .php .phtml .php3 .php4 .php5 .php7 .php8 .phps
+
+# Apache 2.4+
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+
+# Apache 2.2 fallback
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+</IfModule>

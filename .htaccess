@@ -1,0 +1,68 @@
+# ==============================================================================
+# SquishLab Compressor - Root Apache Configuration
+# ==============================================================================
+
+Options -Indexes
+
+# Security headers
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+
+# Block direct access to internal source, config, and hidden files
+<FilesMatch "^(config\.php|\.htaccess|\.user\.ini|composer\.(json|lock))$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Clean URL Routing (optional extensionless endpoints & internal src protection)
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Block direct HTTP requests to the src/ directory
+    RewriteRule ^src(/.*)?$ - [F,L]
+
+    # Clean routes for API and diagnostics pages
+    RewriteRule ^diagnostics/?$ diagnostics.php [L,QSA]
+    RewriteRule ^api/compress/?$ compress.php [L,QSA]
+    RewriteRule ^api/download/?$ download.php [L,QSA]
+    RewriteRule ^api/download-zip/?$ download_zip.php [L,QSA]
+    RewriteRule ^api/status/?$ status.php [L,QSA]
+</IfModule>
+
+# Increase PHP upload & execution limits (mod_php + LiteSpeed/CloudLinux lsapi)
+<IfModule mod_php.c>
+    php_value upload_max_filesize 200M
+    php_value post_max_size 216M
+    php_value max_execution_time 300
+    php_value max_input_time 300
+    php_value memory_limit 512M
+</IfModule>
+<IfModule mod_php8.c>
+    php_value upload_max_filesize 200M
+    php_value post_max_size 216M
+    php_value max_execution_time 300
+    php_value max_input_time 300
+    php_value memory_limit 512M
+</IfModule>
+<IfModule lsapi_module>
+    php_value upload_max_filesize 200M
+    php_value post_max_size 216M
+    php_value max_execution_time 300
+    php_value max_input_time 300
+    php_value memory_limit 512M
+</IfModule>
+<IfModule LiteSpeed>
+    php_value upload_max_filesize 200M
+    php_value post_max_size 216M
+    php_value max_execution_time 300
+    php_value max_input_time 300
+    php_value memory_limit 512M
+</IfModule>

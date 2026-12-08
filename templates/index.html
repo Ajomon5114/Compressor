@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ app_name }} — PDF &amp; Image Optimizer</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.ico">
+    <link rel="stylesheet" href="assets/style.css?v={{ css_version }}">
+</head>
+<body>
+    <div class="app-shell">
+        <!-- Header -->
+        <header class="topbar">
+            <div class="topbar-brand">
+                <a href="/" class="brand-link">
+                    <span class="brand-mark" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="4 14 10 14 10 20"/>
+                            <polyline points="20 10 14 10 14 4"/>
+                            <line x1="14" y1="10" x2="21" y2="3"/>
+                            <line x1="3" y1="21" x2="10" y2="14"/>
+                        </svg>
+                    </span>
+                    <span class="brand-text">
+                        <strong>{{ app_name }}</strong>
+                        <small>PDF &amp; Image Compression</small>
+                    </span>
+                </a>
+            </div>
+            <nav class="topbar-actions">
+                <span class="muted" style="font-size: 0.82rem;">Private &middot; Fast &middot; No file storage</span>
+            </nav>
+        </header>
+
+        <main class="main-content">
+            <!-- Dynamic capability notices -->
+            <div id="capabilityNotices" class="notices-stack" aria-live="polite"></div>
+
+            <div class="workspace-grid">
+                <!-- Left Column: Dropzone + Queue + Results -->
+                <section class="workspace-primary">
+                    <!-- Unified Drag & Drop Zone -->
+                    <div id="dropZone" class="dropzone" tabindex="0" role="button" aria-label="Drop PDF or image files here or click to browse">
+                        <input
+                            id="fileInput"
+                            type="file"
+                            multiple
+                            accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                            hidden
+                        >
+                        <div class="dropzone-inner">
+                            <div class="dropzone-icon" aria-hidden="true">
+                                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                    <polyline points="17 8 12 3 7 8"/>
+                                    <line x1="12" y1="3" x2="12" y2="15"/>
+                                </svg>
+                            </div>
+                            <h1 class="dropzone-title">Drop images or PDFs to compress</h1>
+                            <p class="dropzone-subtitle">
+                                Supports <strong>JPG</strong>, <strong>PNG</strong>, <strong>WebP</strong>, and <strong>PDF</strong> &middot;
+                                Max <span id="maxFileSizeLabel">{{ initial_status.limits.max_file_size_human }}</span> per file
+                            </p>
+                            <div class="dropzone-cta">
+                                <button type="button" id="browseBtn" class="btn btn-primary">Choose Files</button>
+                                <span class="muted">or drag &amp; drop files, folders, or paste (Ctrl+V)</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Queue Summary & Action Bar -->
+                    <div id="actionBar" class="action-bar card" hidden>
+                        <div class="action-bar-meta">
+                            <span id="queueSummary" class="queue-summary">0 files · 0 B</span>
+                            <span id="savingsSummary" class="savings-summary" hidden></span>
+                        </div>
+                        <div class="action-bar-buttons">
+                            <button type="button" id="clearAllBtn" class="btn btn-ghost btn-sm">Clear</button>
+                            <button type="button" id="downloadZipBtn" class="btn btn-secondary btn-sm" hidden>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                    <polyline points="7 10 12 15 17 10"/>
+                                    <line x1="12" y1="15" x2="12" y2="3"/>
+                                </svg>
+                                Download All (.zip)
+                            </button>
+                            <button type="button" id="startCompressBtn" class="btn btn-primary btn-sm">
+                                Compress Files
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Validation Errors / Toast Stack -->
+                    <div id="clientErrors" class="notices-stack" aria-live="polite"></div>
+
+                    <!-- Live Progress & Results Dashboard -->
+                    <div id="resultsList" class="results-list" aria-live="polite"></div>
+
+                    <!-- Privacy Note -->
+                    <p class="retention-note muted">
+                        Files are processed privately and never stored on the server.
+                    </p>
+                </section>
+
+                <!-- Right Column: Compression Controls -->
+                <aside class="workspace-controls card">
+                    <div class="controls-header">
+                        <h2>Compression Settings</h2>
+                        <div class="mode-switch" role="tablist" aria-label="Compression mode">
+                            <button type="button" class="mode-tab is-active" data-mode="preset" role="tab" aria-selected="true">Presets</button>
+                            <button type="button" class="mode-tab" data-mode="custom" role="tab" aria-selected="false">Custom</button>
+                        </div>
+                    </div>
+
+                    <!-- Presets Panel -->
+                    <div id="presetsPanel" class="control-group">
+                        <label class="field-label">Compression Level</label>
+                        <div class="preset-cards" role="radiogroup" aria-label="Compression Presets">
+                            <label class="preset-card">
+                                <input type="radio" name="preset" value="low">
+                                <span class="preset-body">
+                                    <strong>Low Compression</strong>
+                                    <small>Best visual quality</small>
+                                </span>
+                            </label>
+                            <label class="preset-card">
+                                <input type="radio" name="preset" value="balanced" checked>
+                                <span class="preset-body">
+                                    <strong>Balanced <span class="tag">Recommended</span></strong>
+                                    <small>Best mix of size and quality</small>
+                                </span>
+                            </label>
+                            <label class="preset-card">
+                                <input type="radio" name="preset" value="maximum">
+                                <span class="preset-body">
+                                    <strong>Maximum Compression</strong>
+                                    <small>Smallest possible file size</small>
+                                </span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <!-- Custom Mode Panel -->
+                    <div id="customPanel" class="control-group" hidden>
+                        <div class="field">
+                            <div class="field-row">
+                                <label for="qualitySlider" class="field-label">Image Quality</label>
+                                <span id="qualityValue" class="value-badge">75%</span>
+                            </div>
+                            <input id="qualitySlider" type="range" min="10" max="95" value="75" step="1">
+                            <div class="range-hints"><span>10% (Smallest)</span><span>95% (Best)</span></div>
+                        </div>
+
+                        <div class="field">
+                            <div class="field-row">
+                                <label for="pdfDpiSlider" class="field-label">PDF Target DPI</label>
+                                <span id="pdfDpiValue" class="value-badge">150 DPI</span>
+                            </div>
+                            <input id="pdfDpiSlider" type="range" min="72" max="300" value="150" step="6">
+                            <div class="range-hints"><span>72 DPI (Screen)</span><span>300 DPI (Print)</span></div>
+                        </div>
+
+                        <div class="field">
+                            <label class="field-label">Max Image Dimensions <span class="muted">(optional, px)</span></label>
+                            <div class="input-pair">
+                                <input id="maxWidthInput" type="number" min="16" max="12000" placeholder="Max Width">
+                                <span class="input-sep">&times;</span>
+                                <input id="maxHeightInput" type="number" min="16" max="12000" placeholder="Max Height">
+                            </div>
+                        </div>
+
+                        <div class="field">
+                            <label for="targetSizeInput" class="field-label">
+                                Target Image Size <span class="muted">(optional, KB)</span>
+                            </label>
+                            <input id="targetSizeInput" type="number" min="5" max="50000" placeholder="e.g. 250">
+                            <small class="field-help">Aims to keep images under this size.</small>
+                        </div>
+                    </div>
+
+                    <hr class="divider">
+
+                    <!-- Options -->
+                    <div class="control-group">
+                        <label class="field-label">Options</label>
+                        <label class="switch-row">
+                            <span>
+                                <strong>Auto-Compress</strong>
+                                <small>Start immediately when files are added</small>
+                            </span>
+                            <input id="autoCompressToggle" type="checkbox" checked>
+                            <span class="switch-ui" aria-hidden="true"></span>
+                        </label>
+
+                        <label class="switch-row">
+                            <span>
+                                <strong>Remove Photo Info</strong>
+                                <small>Strips camera details and location data</small>
+                            </span>
+                            <input id="stripMetadataToggle" type="checkbox" checked>
+                            <span class="switch-ui" aria-hidden="true"></span>
+                        </label>
+
+                        <label id="webpSwitchRow" class="switch-row">
+                            <span>
+                                <strong>Convert to WebP</strong>
+                                <small id="webpSwitchHint">Smaller web-friendly image format</small>
+                            </span>
+                            <input id="convertWebpToggle" type="checkbox">
+                            <span class="switch-ui" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                </aside>
+            </div>
+        </main>
+    </div>
+
+    <!-- Before / After Image Preview Modal -->
+    <div id="previewModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="previewTitle" hidden>
+        <div class="modal-backdrop" data-close-modal></div>
+        <div class="modal-dialog">
+            <header class="modal-header">
+                <div>
+                    <h3 id="previewTitle">Before / After Comparison</h3>
+                    <p id="previewSubtitle" class="muted"></p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-close-modal aria-label="Close preview">&times; Close</button>
+            </header>
+
+            <div class="modal-body">
+                <div id="compareStage" class="compare-stage">
+                    <img id="compareCompressedImg" class="compare-img compare-img--base" alt="Compressed preview">
+                    <div id="compareOriginalWrap" class="compare-overlay">
+                        <img id="compareOriginalImg" class="compare-img compare-img--overlay" alt="Original preview">
+                    </div>
+                    <div id="compareDivider" class="compare-divider" style="left: 50%;">
+                        <span class="compare-handle" aria-hidden="true">&#x2194;</span>
+                    </div>
+                    <span class="compare-label compare-label--left">Original</span>
+                    <span class="compare-label compare-label--right">Compressed</span>
+                    <input
+                        id="compareRange"
+                        class="compare-range"
+                        type="range"
+                        min="0"
+                        max="100"
+                        value="50"
+                        aria-label="Comparison slider between original and compressed image"
+                    >
+                </div>
+            </div>
+
+            <footer class="modal-footer">
+                <div id="previewStats" class="preview-stats"></div>
+                <a id="previewDownloadBtn" href="#" class="btn btn-primary btn-sm" download>Download Compressed</a>
+            </footer>
+        </div>
+    </div>
+
+    <script>
+        window.__INITIAL_STATUS__ = {{ initial_status | tojson }};
+    </script>
+    <script src="assets/app.js?v={{ js_version }}"></script>
+</body>
+</html>

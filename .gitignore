@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Runtime storage artifacts
+storage/tmp/*
+storage/uploads/*
+storage/compressed/*
+storage/meta/*
+!storage/tmp/index.html
+!storage/uploads/index.html
+!storage/compressed/index.html
+!storage/meta/index.html
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
