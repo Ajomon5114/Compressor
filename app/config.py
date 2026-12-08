@@ -29,8 +29,8 @@ def get_config() -> dict[str, Any]:
         "max_file_size_bytes": 200 * 1024 * 1024,
         # Maximum single HTTP request payload before client switches to chunking
         "single_request_max_bytes": 64 * 1024 * 1024,
-        # Chunk size for large uploads (32 MB avoids unnecessary chunking for typical files)
-        "chunk_size_bytes": 32 * 1024 * 1024,
+        # Chunk size for large uploads (8 MB keeps individual HTTP requests fast on cloud proxies)
+        "chunk_size_bytes": 8 * 1024 * 1024,
         # Maximum number of files accepted in a single batch ZIP request
         "max_batch_files": 50,
         # Allowed MIME types mapped to canonical extensions and media categories
@@ -43,7 +43,7 @@ def get_config() -> dict[str, Any]:
         },
         # Ghostscript configuration (optional explicit override via env var)
         "ghostscript_binary": os.environ.get("GHOSTSCRIPT_BINARY", ""),
-        "ghostscript_timeout_seconds": 300,
+        "ghostscript_timeout_seconds": int(os.environ.get("GHOSTSCRIPT_TIMEOUT", "90")),
         # Compression presets
         "presets": {
             "low": {

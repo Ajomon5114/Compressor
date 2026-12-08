@@ -187,7 +187,8 @@ def _run_ghostscript(
     timeout_seconds: int,
 ) -> None:
     """Execute Ghostscript safely via subprocess.run without shell interpolation."""
-    threads = min(4, max(1, os.cpu_count() or 2))
+    cpu_count = os.cpu_count() or 1
+    threads = 1 if cpu_count <= 2 else min(4, cpu_count // 2)
 
     command = [
         gs_binary,
