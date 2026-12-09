@@ -45,23 +45,26 @@ def _wait_for_server(url: str, timeout_seconds: float = 10.0) -> bool:
 
 def _find_chromium_app_browser() -> str | None:
     candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     ]
     local_app = os.environ.get("LOCALAPPDATA")
     if local_app:
-        candidates.extend([
-            str(Path(local_app) / r"Microsoft\Edge\Application\msedge.exe"),
+        candidates.insert(
+            2,
             str(Path(local_app) / r"Google\Chrome\Application\chrome.exe"),
-        ])
+        )
+        candidates.append(
+            str(Path(local_app) / r"Microsoft\Edge\Application\msedge.exe"),
+        )
 
     for path in candidates:
         if Path(path).is_file():
             return path
 
-    for name in ("msedge", "chrome"):
+    for name in ("chrome", "msedge"):
         found = shutil.which(name)
         if found:
             return found
