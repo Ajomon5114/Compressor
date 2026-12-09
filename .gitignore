@@ -15,6 +15,10 @@ storage/meta/*
 !storage/compressed/index.html
 !storage/meta/index.html
 
+# PyInstaller build artifacts
+build/
+dist/
+
 # IDE / OS
 .vscode/
 .idea/

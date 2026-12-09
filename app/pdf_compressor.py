@@ -263,6 +263,24 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
             raise RuntimeError(
                 "This PDF is password-protected and cannot be compressed without its open password."
             )
+        if hasattr(doc, "scrub"):
+            try:
+                doc.scrub(
+                    attached_files=False,
+                    clean_pages=False,
+                    embedded_files=False,
+                    hidden_text=False,
+                    javascript=False,
+                    metadata=True,
+                    redactions=False,
+                    remove_links=False,
+                    reset_fields=False,
+                    reset_responses=False,
+                    thumbnails=True,
+                    xml_metadata=True,
+                )
+            except Exception:
+                pass
         if hasattr(doc, "rewrite_images"):
             quality = 60 if dpi <= 100 else (75 if dpi <= 180 else 85)
             dpi_threshold = max(dpi + 10, round(dpi * 1.1))

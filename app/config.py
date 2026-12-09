@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import os
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+
+
+def _resolve_storage_dir() -> Path:
+    if IS_FROZEN:
+        local_app = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+        return Path(local_app) / "LightByte" / "storage"
+    return BASE_DIR / "storage"
 
 
 def get_config() -> dict[str, Any]:
-    """Return centralized application settings matching the PHP configuration."""
-    storage_dir = BASE_DIR / "storage"
+    """Return centralized application settings."""
+    storage_dir = _resolve_storage_dir()
     return {
         "app_name": "LightByte",
         "version": "1.0.0-py",
@@ -29,8 +39,8 @@ def get_config() -> dict[str, Any]:
         "max_file_size_bytes": 200 * 1024 * 1024,
         # Maximum single HTTP request payload before client switches to chunking
         "single_request_max_bytes": 64 * 1024 * 1024,
-        # Chunk size for large uploads (4 MB works reliably on mobile & cloud proxies)
-        "chunk_size_bytes": 4 * 1024 * 1024,
+        # Chunk size for large uploads (32 MB on local desktop app, 4 MB for cloud/mobile)
+        "chunk_size_bytes": (32 if IS_FROZEN else 4) * 1024 * 1024,
         # Maximum number of files accepted in a single batch ZIP request
         "max_batch_files": 50,
         # Allowed MIME types mapped to canonical extensions and media categories
