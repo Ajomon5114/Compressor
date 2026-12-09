@@ -7,6 +7,7 @@ browser + Tk control fallback if neither Edge nor Chrome is found).
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -136,13 +137,26 @@ def main() -> None:
     try:
         if browser_bin is not None:
             profile_dir = Path(tempfile.mkdtemp(prefix="lightbyte_ui_"))
+            default_dir = profile_dir / "Default"
+            default_dir.mkdir(parents=True, exist_ok=True)
+            (profile_dir / "First Run").write_text("", encoding="utf-8")
+            (default_dir / "Preferences").write_text(
+                json.dumps({
+                    "browser": {"has_seen_welcome_page": True},
+                    "signin": {"allowed": False},
+                    "sync_promo": {"user_skipped": True},
+                }),
+                encoding="utf-8",
+            )
             proc = subprocess.Popen([
                 browser_bin,
                 f"--app={base_url}",
                 f"--user-data-dir={profile_dir}",
+                "--guest",
+                "--disable-sync",
                 "--no-first-run",
                 "--no-default-browser-check",
-                "--disable-features=msEdgeFirstRunExperience",
+                "--disable-features=msEdgeFirstRunExperience,msEdgeImplicitSignin",
                 "--window-size=1220,860",
             ])
             proc.wait()
