@@ -61,13 +61,13 @@ def get_config() -> dict[str, Any]:
                 "label": "Low Compression (High Quality)",
                 "image_quality": 80,
                 "pdf_setting": "/printer",
-                "pdf_dpi": 200,
+                "pdf_dpi": 180,
             },
             "balanced": {
                 "label": "Balanced (Recommended)",
                 "image_quality": 68,
                 "pdf_setting": "/ebook",
-                "pdf_dpi": 120,
+                "pdf_dpi": 110,
             },
             "maximum": {
                 "label": "Maximum Compression (Smallest Size)",

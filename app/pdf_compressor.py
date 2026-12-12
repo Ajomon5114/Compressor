@@ -212,6 +212,16 @@ def _run_ghostscript(
         "-dMonoImageDownsampleType=/Subsample",
         "-dMonoImageDownsampleThreshold=1.0",
         f"-dMonoImageResolution={dpi}",
+        *(
+            [
+                "-dAutoFilterColorImages=false",
+                "-dColorImageFilter=/DCTEncode",
+                "-dAutoFilterGrayImages=false",
+                "-dGrayImageFilter=/DCTEncode",
+            ]
+            if dpi <= 140 or pdf_setting in ("/ebook", "/screen")
+            else []
+        ),
         f"-sOutputFile={dest_path}",
         str(source_path),
     ]
@@ -256,11 +266,11 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
     import pymupdf
 
     if dpi <= 90:
-        quality = 45
+        quality = 40
     elif dpi <= 170:
-        quality = 62
+        quality = 58
     else:
-        quality = 78
+        quality = 75
 
     try:
         doc = pymupdf.open(source_path)
@@ -306,7 +316,7 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
                 try:
                     ext = doc.extract_image(xref)
                     raw = ext.get("image") or b""
-                    if len(raw) < 20480:
+                    if len(raw) < 4096:
                         continue
                     with Image.open(io.BytesIO(raw)) as pil_im:
                         if pil_im.mode == "1":
@@ -361,11 +371,11 @@ def _compress_pdf_with_pypdf(
     started = time.monotonic()
 
     if dpi <= 90:
-        max_side, jpeg_quality = 850, 45
+        max_side, jpeg_quality = 800, 40
     elif dpi <= 170:
-        max_side, jpeg_quality = 1280, 62
+        max_side, jpeg_quality = 1200, 58
     else:
-        max_side, jpeg_quality = 1920, 78
+        max_side, jpeg_quality = 1800, 75
 
     try:
         reader = PdfReader(str(source_path))
@@ -431,7 +441,7 @@ def _compress_pdf_with_pypdf(
 
                 try:
                     orig_stream_len = len(getattr(img_file, "data", b"") or b"")
-                    if 0 < orig_stream_len < 16384:
+                    if 0 < orig_stream_len < 4096:
                         continue
 
                     pil_img = img_file.image
@@ -441,7 +451,7 @@ def _compress_pdf_with_pypdf(
                     w, h = pil_img.size
                     needs_resize = max(w, h) > max_side
                     # Skip re-encoding images that are already ultra-compact and within bounds
-                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.06:
+                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.04:
                         continue
 
                     working = pil_img
@@ -572,6 +582,36 @@ def compress_pdf(
         )
 
     compressed_size = dest_path.stat().st_size if dest_path.is_file() else 0
+
+    # Smart hybrid booster: if PyMuPDF/PyPDF saved < 25% on a PDF <= 6 MB (e.g. font/vector/mask-heavy
+    # certificates) and Ghostscript is available, run a bounded Ghostscript pass and keep whichever is smaller.
+    if (
+        engine_used in ("pymupdf", "pypdf")
+        and caps.get("ghostscript_path")
+        and original_size <= 6 * 1024 * 1024
+        and (compressed_size <= 0 or compressed_size > original_size * 0.75)
+    ):
+        gs_tmp = dest_path.with_suffix(".gs.pdf")
+        try:
+            _run_ghostscript(
+                caps["ghostscript_path"],
+                source_path,
+                gs_tmp,
+                pdf_setting,
+                dpi,
+                min(20, int(config.get("ghostscript_timeout_seconds", 45))),
+            )
+            if gs_tmp.is_file():
+                gs_size = gs_tmp.stat().st_size
+                if 0 < gs_size < (compressed_size if compressed_size > 0 else original_size):
+                    os.replace(gs_tmp, dest_path)
+                    compressed_size = gs_size
+                    engine_used = f"{engine_used}+ghostscript"
+        except Exception:
+            pass
+        finally:
+            gs_tmp.unlink(missing_ok=True)
+
     if compressed_size <= 0:
         dest_path.unlink(missing_ok=True)
         raise RuntimeError("PDF compression failed to produce a valid output file.")

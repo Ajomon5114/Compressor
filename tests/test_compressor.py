@@ -175,7 +175,9 @@ class CompressorApiTests(unittest.TestCase):
         meta = json.loads(base64.b64decode(res.headers["X-Compress-Meta"]).decode("utf-8"))
         self.assertTrue(meta["ok"])
         self.assertEqual(meta["output_format"], "PDF")
-        self.assertIn(meta["engine"], ("pymupdf", "pypdf", "ghostscript"))
+        self.assertTrue(
+            any(name in meta["engine"] for name in ("pymupdf", "pypdf", "ghostscript"))
+        )
 
     def test_pymupdf_fallback_and_jpeg_draft_downscale(self) -> None:
         import tempfile
