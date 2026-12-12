@@ -129,9 +129,9 @@ def _encode_image_bytes(
     if target_format == "png":
         png_level = 1 if fast_probe else 3
 
-        # Dual-pass when quality <= 75 in standard mode: run fast FASTOCTREE first
-        if not palette_quantize and not fast_probe and quality <= 75:
-            colors = max(32, min(255, round((quality / 80.0) * 255)))
+        # Dual-pass when quality <= 82 in standard mode: run fast FASTOCTREE first
+        if not palette_quantize and not fast_probe and quality <= 82:
+            colors = max(32, min(256, round((quality / 80.0) * 255)))
             quantized = _quantize_for_png(img, colors)
             pal_buf = io.BytesIO()
             quantized.save(pal_buf, format="PNG", compress_level=png_level, **metadata_kwargs)

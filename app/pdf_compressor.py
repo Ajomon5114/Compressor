@@ -250,8 +250,17 @@ def _run_ghostscript(
 
 
 def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> None:
-    """Fast PDF optimization using PyMuPDF (up to ~25x faster than Ghostscript)."""
+    """Fast PDF optimization using PyMuPDF + in-place JPEG xref recompression."""
+    import io
+    from PIL import Image
     import pymupdf
+
+    if dpi <= 90:
+        quality = 45
+    elif dpi <= 170:
+        quality = 62
+    else:
+        quality = 78
 
     try:
         doc = pymupdf.open(source_path)
@@ -282,10 +291,51 @@ def _compress_pdf_with_pymupdf(source_path: Path, dest_path: Path, dpi: int) -> 
             except Exception:
                 pass
         if hasattr(doc, "rewrite_images"):
-            quality = 60 if dpi <= 100 else (75 if dpi <= 180 else 85)
-            dpi_threshold = max(dpi + 10, round(dpi * 1.1))
-            doc.rewrite_images(dpi_threshold=dpi_threshold, dpi_target=dpi, quality=quality)
-        doc.save(dest_path, garbage=3, deflate=True, clean=(dpi > 170))
+            dpi_target = max(60, round(dpi * 0.85))
+            dpi_threshold = max(dpi, dpi_target + 10)
+            doc.rewrite_images(dpi_threshold=dpi_threshold, dpi_target=dpi_target, quality=quality)
+
+        # Second fast pass: re-encode any remaining opaque >=20KB images at native resolution
+        seen_xrefs: set[int] = set()
+        for page in doc:
+            for info in page.get_images(full=True):
+                xref, smask = info[0], info[1]
+                if xref in seen_xrefs or smask:
+                    continue
+                seen_xrefs.add(xref)
+                try:
+                    ext = doc.extract_image(xref)
+                    raw = ext.get("image") or b""
+                    if len(raw) < 20480:
+                        continue
+                    with Image.open(io.BytesIO(raw)) as pil_im:
+                        if pil_im.mode == "1":
+                            continue
+                        working = pil_im
+                        if working.mode in ("RGBA", "LA", "PA"):
+                            rgba = working.convert("RGBA")
+                            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                            bg.paste(rgba, mask=rgba.split()[3])
+                            working = bg
+                        elif working.mode not in ("RGB", "L"):
+                            working = working.convert("RGB")
+                        buf = io.BytesIO()
+                        working.save(buf, format="JPEG", quality=quality, optimize=True, subsampling="4:2:0")
+                        jb = buf.getvalue()
+                    if len(jb) < len(raw) * 0.90:
+                        cs = "/DeviceGray" if working.mode == "L" else "/DeviceRGB"
+                        doc.xref_set_key(xref, "Filter", "/DCTDecode")
+                        doc.xref_set_key(xref, "ColorSpace", cs)
+                        doc.xref_set_key(xref, "BitsPerComponent", "8")
+                        doc.xref_set_key(xref, "Width", str(working.width))
+                        doc.xref_set_key(xref, "Height", str(working.height))
+                        doc.xref_set_key(xref, "DecodeParms", "null")
+                        doc.xref_set_key(xref, "Decode", "null")
+                        doc.update_stream(xref, jb, compress=False)
+                except Exception:
+                    continue
+
+        doc.save(dest_path, garbage=4, deflate=True, clean=False)
     except RuntimeError:
         dest_path.unlink(missing_ok=True)
         raise
@@ -311,11 +361,11 @@ def _compress_pdf_with_pypdf(
     started = time.monotonic()
 
     if dpi <= 90:
-        max_side, jpeg_quality = 1000, 55
+        max_side, jpeg_quality = 850, 45
     elif dpi <= 170:
-        max_side, jpeg_quality = 1600, 72
+        max_side, jpeg_quality = 1280, 62
     else:
-        max_side, jpeg_quality = 2400, 84
+        max_side, jpeg_quality = 1920, 78
 
     try:
         reader = PdfReader(str(source_path))
@@ -390,8 +440,8 @@ def _compress_pdf_with_pypdf(
 
                     w, h = pil_img.size
                     needs_resize = max(w, h) > max_side
-                    # Skip re-encoding images that are already tightly compressed and within bounds
-                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.14:
+                    # Skip re-encoding images that are already ultra-compact and within bounds
+                    if not needs_resize and orig_stream_len > 0 and (orig_stream_len / max(1, w * h)) <= 0.06:
                         continue
 
                     working = pil_img
@@ -422,7 +472,7 @@ def _compress_pdf_with_pypdf(
                         and 0 < ref.idnum <= len(writer._objects)
                     ):
                         buf = io.BytesIO()
-                        working.save(buf, format="JPEG", quality=jpeg_quality, subsampling="4:2:0")
+                        working.save(buf, format="JPEG", quality=jpeg_quality, optimize=True, subsampling="4:2:0")
                         jpeg_bytes = buf.getvalue()
                         if orig_stream_len == 0 or len(jpeg_bytes) < orig_stream_len:
                             cs = "/DeviceGray" if working.mode == "L" else "/DeviceRGB"

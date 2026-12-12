@@ -778,7 +778,7 @@
         const targetExt = convertWebp ? 'webp' : (isWebp ? 'webp' : 'jpg');
         const targetMime = targetExt === 'webp' ? 'image/webp' : 'image/jpeg';
 
-        const presetQualities = { low: 88, balanced: 75, maximum: 52 };
+        const presetQualities = { low: 80, balanced: 68, maximum: 45 };
         let quality = options.mode === 'custom' && options.quality
             ? parseInt(options.quality, 10)
             : (presetQualities[options.preset] ?? 75);
@@ -843,15 +843,19 @@
                     return null;
                 }
             } else {
-                bestBlob = await canvasToBlob(canvas, targetMime, quality / 100);
+                const calibratedQ = targetMime === 'image/jpeg'
+                    ? Math.max(0.10, (quality - 4) / 100)
+                    : quality / 100;
+                bestBlob = await canvasToBlob(canvas, targetMime, calibratedQ);
             }
 
             if (!bestBlob || bestBlob.type !== targetMime || bestBlob.size <= 0) {
                 return null;
             }
 
-            // If browser encode isn't smaller than original, let server Pillow try progressive/optimize
-            if (bestBlob.size >= item.file.size) {
+            // If browser encode saved < 8% (e.g. non-optimized Huffman tables), let server Pillow try
+            const minBrowserGainRatio = convertWebp ? 1.0 : 0.92;
+            if (bestBlob.size >= item.file.size * minBrowserGainRatio) {
                 return null;
             }
 
