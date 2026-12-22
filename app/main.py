@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.requests import ClientDisconnect
 
 from .config import BASE_DIR, format_bytes, get_config
 from .diagnostics import collect_diagnostics
@@ -272,7 +273,11 @@ async def compress_endpoint(request: Request, background_tasks: BackgroundTasks)
     request_start = time.perf_counter()
     background_tasks.add_task(run_garbage_collection, CONFIG, False)
 
-    form = await request.form()
+    try:
+        form = await request.form()
+    except ClientDisconnect:
+        return Response(status_code=499)
+
     upload_storage_path: Path | None = None
     output_storage_path: Path | None = None
     keep_part_on_exit = False
@@ -367,6 +372,8 @@ async def compress_endpoint(request: Request, background_tasks: BackgroundTasks)
                     f"File exceeds maximum allowed size of {format_bytes(effective_max_bytes)}.",
                     status_code=413,
                 )
+            except ClientDisconnect:
+                return Response(status_code=499)
 
             if written <= 0:
                 return _json_error("Uploaded file is empty (0 bytes).", status_code=400)

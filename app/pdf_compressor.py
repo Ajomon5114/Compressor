@@ -364,9 +364,12 @@ def _compress_pdf_with_pypdf(
 ) -> None:
     """Fast lightweight PDF optimization using PyPDF + direct EncodedStreamObject JPEG replacement."""
     import io
+    import logging
     from PIL import Image
     from pypdf import PdfReader, PdfWriter
     from pypdf.generic import EncodedStreamObject, NameObject, NumberObject
+
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
 
     started = time.monotonic()
 
