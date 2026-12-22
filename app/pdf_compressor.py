@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob
+import importlib.util
 import json
 import os
 import platform
@@ -18,19 +19,11 @@ _VERSION_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?)\b")
 
 
 def _check_pymupdf_available() -> bool:
-    try:
-        import pymupdf  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    return importlib.util.find_spec("pymupdf") is not None
 
 
 def _check_pypdf_available() -> bool:
-    try:
-        import pypdf  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    return importlib.util.find_spec("pypdf") is not None
 
 
 def _probe_ghostscript_version(binary: str) -> str | None:
@@ -60,7 +53,7 @@ def _probe_ghostscript_version(binary: str) -> str | None:
     return None
 
 
-def _find_ghostscript_binary(config: dict[str, Any]) -> tuple[str | None, str | None]:
+def _find_ghostscript_binary(config: dict[str, Any], probe_version: bool = True) -> tuple[str | None, str | None]:
     """Locate Ghostscript executable across config, standard OS paths, and PATH."""
     candidates: list[str] = []
 
@@ -80,21 +73,33 @@ def _find_ghostscript_binary(config: dict[str, Any]) -> tuple[str | None, str | 
         candidates.extend(["/usr/bin/gs", "/usr/local/bin/gs", "/opt/homebrew/bin/gs", "gs"])
 
     for candidate in candidates:
-        version = _probe_ghostscript_version(candidate)
+        if "/" in candidate or "\\" in candidate:
+            if not Path(candidate).is_file():
+                continue
+            resolved = candidate
+        else:
+            resolved = shutil.which(candidate)
+            if not resolved:
+                continue
+
+        if not probe_version:
+            return resolved, None
+
+        version = _probe_ghostscript_version(resolved)
         if version is not None:
-            resolved = shutil.which(candidate) if ("/" not in candidate and "\\" not in candidate) else candidate
-            return (resolved or candidate), version
+            return resolved, version
 
     return None, None
 
 
-def _detect_ghostscript_cached(config: dict[str, Any]) -> tuple[str | None, str | None]:
+def _detect_ghostscript_cached(config: dict[str, Any], probe_version: bool = False) -> tuple[str | None, str | None]:
     """Detect Ghostscript once and cache its path/version for 10 minutes."""
     global _CACHED_GS_CAPS
     configured_bin = str(config.get("ghostscript_binary") or "").strip()
 
     if _CACHED_GS_CAPS is not None and _CACHED_GS_CAPS.get("configured_bin") == configured_bin:
-        return _CACHED_GS_CAPS.get("path"), _CACHED_GS_CAPS.get("version")
+        if not probe_version or _CACHED_GS_CAPS.get("version") is not None or _CACHED_GS_CAPS.get("path") is None:
+            return _CACHED_GS_CAPS.get("path"), _CACHED_GS_CAPS.get("version")
 
     tmp_dir: Path | None = config.get("paths", {}).get("tmp")
     cache_file = (tmp_dir / "gs_bin_py.json") if tmp_dir is not None else None
@@ -106,12 +111,13 @@ def _detect_ghostscript_cached(config: dict[str, Any]) -> tuple[str | None, str 
                 if isinstance(cached, dict) and cached.get("configured_bin") == configured_bin:
                     cached_path = cached.get("path")
                     if cached_path is None or Path(cached_path).is_file() or shutil.which(cached_path):
-                        _CACHED_GS_CAPS = cached
-                        return cached_path, cached.get("version")
+                        if not probe_version or cached.get("version") is not None or cached_path is None:
+                            _CACHED_GS_CAPS = cached
+                            return cached_path, cached.get("version")
         except (OSError, json.JSONDecodeError):
             pass
 
-    gs_path, gs_version = _find_ghostscript_binary(config)
+    gs_path, gs_version = _find_ghostscript_binary(config, probe_version=probe_version)
     info = {"configured_bin": configured_bin, "path": gs_path, "version": gs_version}
     _CACHED_GS_CAPS = info
     if cache_file is not None:
@@ -122,11 +128,11 @@ def _detect_ghostscript_cached(config: dict[str, Any]) -> tuple[str | None, str 
     return gs_path, gs_version
 
 
-def get_capabilities(config: dict[str, Any]) -> dict[str, Any]:
+def get_capabilities(config: dict[str, Any], probe_version: bool = False) -> dict[str, Any]:
     """Detect fastest available PDF compression engine (PyMuPDF > PyPDF > Ghostscript)."""
     pymupdf_ok = _check_pymupdf_available()
     pypdf_ok = _check_pypdf_available()
-    gs_path, gs_version = _detect_ghostscript_cached(config)
+    gs_path, gs_version = _detect_ghostscript_cached(config, probe_version=probe_version)
 
     if pymupdf_ok:
         engine = "pymupdf"

@@ -17,6 +17,7 @@ PROTECTED_FILENAMES = frozenset({
     ".gc_last_run",
     "gs_caps.json",
     "gs_caps_py.json",
+    "gs_bin_py.json",
 })
 
 

@@ -111,7 +111,6 @@ def _build_status_payload(config: dict[str, Any]) -> dict[str, Any]:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_directories(CONFIG["paths"])
-    run_garbage_collection(CONFIG, force=False)
     yield
 
 

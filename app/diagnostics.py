@@ -17,7 +17,7 @@ from .pdf_compressor import get_capabilities as get_pdf_capabilities
 def collect_diagnostics(config: dict[str, Any]) -> dict[str, Any]:
     """Gather comprehensive Python runtime, engine, and storage capability metrics."""
     image_caps = get_image_capabilities()
-    pdf_caps = get_pdf_capabilities(config)
+    pdf_caps = get_pdf_capabilities(config, probe_version=True)
 
     try:
         import PIL
